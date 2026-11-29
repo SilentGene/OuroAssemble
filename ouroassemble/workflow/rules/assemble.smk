@@ -99,17 +99,29 @@ rule assemble_metaflye:
         """
 
 
+def genome_size_bases(size):
+    """Canu genomeSize ("5m", "4.8m", "1g", "500k", "5000000") in bases."""
+    size = str(size).strip().lower()
+    mult = {"k": 1e3, "m": 1e6, "g": 1e9}.get(size[-1:], 1)
+    return int(float(size.rstrip("kmg")) * mult)
+
+
 rule assemble_hicanu:
     input:
-        FILTERED_READS,
+        reads=FILTERED_READS,
+        stats="01_reads/read_stats.tsv",
     output:
         "02_assembly/hicanu/asm.contigs.fasta",
     params:
         outdir=lambda w, output: os.path.dirname(output[0]),
         genome_size=config["hicanu"]["genome_size"],
+        genome_bases=genome_size_bases(config["hicanu"]["genome_size"]),
+        bat_coverage=config["hicanu"].get("bat_coverage", 50),
         params=config["hicanu"]["params"],
         extra=config["hicanu"]["extra"],
-        mem_gb=lambda w, resources: max(1, int(resources.mem_mb / 1024)),
+        # 95% of the job memory: Canu keeps its own tasks below maxMemory, but its perl
+        # driver and the shell around it need some room under a hard (PBS) memory limit
+        mem_gb=lambda w, resources: max(1, int(resources.mem_mb * 0.95 / 1024)),
         guard=RESUME_GUARD,
     threads: job("hicanu")["threads"]
     resources:
@@ -124,12 +136,33 @@ rule assemble_hicanu:
     shell:
         # Canu resumes by itself when run again in the same directory (finished overlap
         # jobs, stores, ... are kept); threads/memory may differ from the first attempt.
+        # batMemory: Canu sizes bogart from genomeSize (16 GB for 5m), but a metagenome's
+        # nominal genomeSize means thousands of x "coverage", and bogart then aborts with
+        # "Not enough memory to load the minimum number of overlaps" (Canu reports success
+        # and dies one step later: "failed to partition the reads"). Give it the job's memory.
+        # bogart -gs: bogart insists on keeping >= 2 x coverage overlaps per read, with
+        # coverage = read bases / genomeSize. With a nominal 5m that is thousands of overlaps,
+        # more than any read of a metagenome has, so it aborts with the same message however
+        # much memory it gets. bogart alone therefore gets genome size = read bases /
+        # bat_coverage (never below genomeSize) via batOptions; earlier Canu stages are
+        # unchanged, and bogart still loads every overlap that fits in batMemory.
+        # unitigger.sh is written once with the old -M/-gs, so a bogart step that left no
+        # ctgStore is removed before resuming (it is rerun; it takes minutes).
         """
-        mode=$(bash {params.guard} {params.outdir} {input} \
+        mode=$(bash {params.guard} {params.outdir} {input.reads} \
             {params.genome_size:q} {params.params:q} {params.extra:q})
         echo "[ouroassemble] $(date): $mode run" >> {log}
+        utg={params.outdir}/unitigging
+        if [[ -d $utg/4-unitigger && ! -e $utg/asm.ctgStore/seqDB.v001.tig ]]; then
+            echo "[ouroassemble] bogart left no contig store; rerunning it" >> {log}
+            rm -rf $utg/4-unitigger $utg/asm.ctgStore
+        fi
+        bat_gs=$(awk -F'\t' -v g={params.genome_bases} -v c={params.bat_coverage} \
+            'NR > 1 && $5 + 0 > m {{ m = $5 + 0 }} END {{ x = int(m / c); printf "%d", (x > g ? x : g) }}' \
+            {input.stats})
+        echo "[ouroassemble] bogart genome size: $bat_gs" >> {log}
         canu -p asm -d {params.outdir} genomeSize={params.genome_size} \
-            -pacbio-hifi {input} {params.params} \
+            -pacbio-hifi {input.reads} {params.params} \
             useGrid=false maxThreads={threads} maxMemory={params.mem_gb}g \
-            {params.extra} >> {log} 2>&1
+            batMemory={params.mem_gb}g "batOptions=-gs $bat_gs" {params.extra} >> {log} 2>&1
         """

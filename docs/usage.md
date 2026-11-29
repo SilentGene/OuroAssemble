@@ -120,8 +120,10 @@ belong elsewhere receive low MAPQ instead of being forced onto the candidate.
 | `span_ratio` | spanning / unique depth |
 | `clipped_at_junction` | reads clipped (≥ `min_clip`) within ± 2×`clip_window` of J |
 | `low_mapq_frac` | 1 − unique depth / depth at J (high → repeat) |
-| `n_clip_sites` | other positions where ≥ `min_clip_reads` and ≥ `clip_frac` × depth reads are clipped |
+| `n_clip_sites` | other positions where ≥ `min_clip_reads` and ≥ `clip_frac` × depth reads are clipped (or broken by an indel ≥ `min_clip`) |
+| `n_variant_sites` | clip sites that ≥ `site_min_spanning` reads with MAPQ ≥ `min_mapq` cross intact (± `flank`, no large indel at the site) |
 | `n_low_cov_regions` | windows (`cov_window`) below `low_cov_frac` × median depth |
+| `n_suspicious_sites` | clip sites that are not variant sites, plus low-coverage windows |
 | `status`, `reason` | see below |
 
 | Status | Rule |
@@ -129,6 +131,14 @@ belong elsewhere receive low MAPQ instead of being forced onto the candidate.
 | PASS | spanning ≥ `min_spanning`, span ratio ≥ `min_span_ratio`, no suspicious sites |
 | PENDING | depth at J < `min_depth` (`low_coverage_at_junction`); low-MAPQ fraction ≥ `repeat_low_mapq_frac` (`repeat_at_junction`); or junction fine but suspicious sites elsewhere (`suspicious_sites_elsewhere`) |
 | FAIL | otherwise (`junction_not_spanned`) |
+
+A clip pile-up is not by itself evidence of a misassembly. In a natural community, reads of
+a co-existing strain with a structural variant, or of another copy of a mobile element,
+are clipped where they diverge from the contig. When enough intact reads cross the same
+site, the contig sequence there is directly supported, so the site is reported as a
+*variant site* (`variant_site:<clipped>:span=<spanning>` in `igv_sites.bed`) and does not
+make the candidate PENDING. Only sites that no read crosses (possible misjoins) count as
+suspicious; `suspicious_sites.bed` and the IGV snapshots list only those.
 
 Manual inspection: `igv -b 05_validation/<assembler>/igv_batch.txt` loads the reference,
 alignments and sites and saves a snapshot of every junction and suspicious site. Set
@@ -159,16 +169,38 @@ closest to the cluster median → `assembler_priority`.
 
 1. Every contig of every assembly gets a read-support scan (`contig_scan.tsv`: clip
    pile-ups and low-coverage windows, same parameters as the junction check).
-2. Pool (`pool.tsv`), ranked by tier → suspicious sites → length → `assembler_priority`:
+2. Pool (`pool.tsv`), ranked by tier → length → suspicious sites → `assembler_priority`:
    * tier 0: dereplication representatives with junction PASS (overlap-trimmed sequence);
    * tier 1: representatives with PENDING status;
    * tier 2: linear contigs ≥ `merge.min_contig_len`, plus circular candidates whose
      junction FAILed (`category=circular_unverified`, if `merge.include_failed_circular`).
    Non-representative members of a circle cluster are not pooled.
-3. `minimap2 -x asm5 -c -X` all-vs-all of the pool. Going down the ranking, a contig is
-   dropped when ≥ `merge.max_covered_frac` of its length is covered by already kept
-   contigs with alignment blocks ≥ `merge.min_block` bp at ≥ `merge.min_identity`.
-   `selection.tsv` records `covered_frac` and `redundant_with` for every pooled contig.
+3. `minimap2 -x asm5 -c -X` all-vs-all of the pool. Alignment blocks ≥ `merge.min_block`
+   bp at ≥ `merge.min_identity` count as cover. Then one of two selections
+   (`merge.mode`):
+   * **`base`** (default, conservative). Circles (tiers 0 and 1, from every assembler)
+     first; then every linear contig of one *base* assembler, dropped only when ≥
+     `merge.max_covered_frac` of it lies inside a kept circle; then a contig of another
+     assembler only if ≤ `merge.max_novel_covered` (default 0.1, which tolerates short
+     shared ends such as an rRNA operon) of it is covered by what is kept so far.
+     `merge.base_assembler: auto` picks the assembler with the highest % of reads
+     mapped (`08_merge/assembly_mapping.tsv`). Assemblers within
+     `merge.base_mapping_margin` (default 1) percentage points of the best count as
+     tied, and among those the one with the most sequence in the pool wins, then the
+     one with more circles, then `assembler_priority`; the evidence is logged in
+     `logs/merge_select.log`. Or name the base assembler.
+     Contigs that only partly overlap the kept ones are not added, so their
+     non-overlapping part is missing from the merged assembly; in exchange it has
+     little redundancy and every linear contig of the base assembly is in it.
+   * **`greedy`**. Going down the whole ranking, a contig is dropped when ≥
+     `merge.max_covered_frac` of it is covered by already kept contigs; a clean-up pass
+     then drops kept linear contigs that are that much covered by the other kept ones
+     (e.g. a short contig spanned by two longer ones). Circles are never dropped by the
+     clean-up. This keeps the non-overlapping sequence of partly overlapping contigs,
+     at the cost of keeping both overlapping contigs (more redundancy). On the Abisko
+     test samples it kept ~20–25 % more contigs than `base`.
+   `selection.tsv` records `kept_as` (circle / base / new, or contig in greedy mode),
+   `covered_frac` and `redundant_with` for every pooled contig.
 4. Reads are mapped to the merged assembly; `% reads mapped` is reported for it and
    for every single assembly (from the validation alignments).
 

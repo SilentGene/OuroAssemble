@@ -12,7 +12,12 @@ definitions:
           - {type: integer, minimum: 1}
           - {const: all}
       cluster_threads: {type: integer, minimum: 1}
-      mem_mb: {type: integer, minimum: 100}
+      # an integer, or "all" = the whole max_memory_gb limit (else fallback_mem_mb)
+      mem_mb:
+        oneOf:
+          - {type: integer, minimum: 100}
+          - {const: all}
+      fallback_mem_mb: {type: integer, minimum: 100}
       runtime: {type: integer, minimum: 1}
   path_or_null:
     type: ["string", "null"]
@@ -45,6 +50,7 @@ properties:
       - properties:
           genome_size: {type: string}
           params: {type: string}
+          bat_coverage: {type: number, exclusiveMinimum: 0}
   candidates:
     type: object
     properties:
@@ -72,6 +78,7 @@ properties:
       min_clip_reads: {type: integer, minimum: 1}
       cov_window: {type: integer, minimum: 10}
       low_cov_frac: {type: number, minimum: 0, maximum: 1}
+      site_min_spanning: {type: integer, minimum: 1}
       igv_reports: {type: boolean}
   classify:
     type: object
@@ -118,6 +125,12 @@ properties:
           max_covered_frac: {type: number, minimum: 0, maximum: 1}
           min_block: {type: integer, minimum: 0}
           include_failed_circular: {type: boolean}
+          mode: {type: string, enum: [base, greedy]}
+          base_assembler:
+            type: string
+            enum: [auto, metamdbg, hifiasm_meta, metaflye, hicanu]
+          max_novel_covered: {type: number, minimum: 0, maximum: 1}
+          base_mapping_margin: {type: number, minimum: 0}
   default_threads: {type: integer, minimum: 1}
   max_memory_gb: {type: ["number", "null"], exclusiveMinimum: 0}
   local_cores: {type: ["integer", "null"], minimum: 1}

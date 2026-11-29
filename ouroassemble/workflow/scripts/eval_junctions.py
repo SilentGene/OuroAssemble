@@ -7,10 +7,17 @@ For each candidate the old end->start seam sits at ``junction_pos`` (J). We coun
                      in one block, without an indel >= min_clip near J
 * depth at J       – all alignments (and uniquely placed ones, MAPQ >= min_mapq)
 * clipped at J     – alignments with a clip >= min_clip ending within +-clip_window of J
-* suspicious sites – elsewhere in the contig: clip pile-ups (>= min_clip_reads and
-                     >= clip_frac x local depth) and low-coverage windows
-                     (< low_cov_frac x median depth), similar in spirit to
-                     anvi-script-find-misassemblies
+* clip pile-ups    – elsewhere in the contig: >= min_clip_reads and >= clip_frac x local
+                     depth reads clipped (or broken by an indel >= min_clip) at one place,
+                     similar in spirit to anvi-script-find-misassemblies. Each pile-up gets
+                     the junction test: if >= site_min_spanning uniquely placed reads cover it
+                     with `flank` bp on both sides and no large indel at it, the contig
+                     sequence there is read-supported and the clipped reads come from another
+                     variant (strain structural variant, mobile element copy, ...): it is a
+                     *variant site*, reported but not held against the contig. Otherwise it
+                     is a suspicious site (possible misjoin).
+* suspicious sites – unsupported clip pile-ups plus low-coverage windows
+                     (< low_cov_frac x median depth)
 
 and assign a status:
 
@@ -41,6 +48,7 @@ COLUMNS = [
     "clipped_at_junction",
     "low_mapq_frac",
     "n_clip_sites",
+    "n_variant_sites",
     "n_low_cov_regions",
     "n_suspicious_sites",
     "status",
@@ -67,6 +75,7 @@ class Params:
     min_clip_reads: int = 3
     cov_window: int = 1000
     low_cov_frac: float = 0.1
+    site_min_spanning: int = 3
 
 
 @dataclass
@@ -140,6 +149,36 @@ def clip_pileups(events, cov_all, length: int, p: Params, exclude: int | None = 
     return sites, near
 
 
+def split_supported_sites(alns: list[Aln], sites, length: int, p: Params):
+    """Split clip pile-ups into (suspicious, variant) by read support across each site.
+
+    A site is a variant site when >= site_min_spanning reads with MAPQ >= min_mapq cover
+    [start - flank, end + flank] (flank shortened near contig ends) in one alignment
+    without an indel >= min_clip within clip_window of the site.
+    """
+    if not sites:
+        return [], []
+    starts = np.fromiter((a.ref_start for a in alns), dtype=np.int64, count=len(alns))
+    ends = np.fromiter((a.ref_end for a in alns), dtype=np.int64, count=len(alns))
+    hq = np.fromiter((a.mapq >= p.min_mapq for a in alns), dtype=bool, count=len(alns))
+    suspicious, variants = [], []
+    for start, end, name in sites:
+        f = max(0, min(p.flank, start, length - end - 1))
+        idx = np.nonzero(hq & (starts <= start - f) & (ends >= end + f))[0]
+        lo, hi = start - p.clip_window, end + p.clip_window
+        names = {
+            alns[i].name
+            for i in idx
+            if not any(lo <= x <= hi for x in large_indels(alns[i], p.min_clip))
+        }
+        if len(names) >= p.site_min_spanning:
+            n_clip = name.split(":", 1)[1]
+            variants.append((start, end, f"variant_site:{n_clip}:span={len(names)}"))
+        else:
+            suspicious.append((start, end, name))
+    return suspicious, variants
+
+
 def low_coverage_regions(cov_all, median: float, p: Params) -> list[tuple[int, int, str]]:
     """Merged windows whose mean depth is < low_cov_frac x median (if median >= min_depth)."""
     regions: list[tuple[int, int]] = []
@@ -171,13 +210,15 @@ def scan(alns: list[Aln], length: int, p: Params) -> dict:
     cov = np.cumsum(cov)[:length]
     median = float(np.median(cov)) if length else 0.0
     clip_sites, _ = clip_pileups(events, cov, length, p)
+    bad_clips, variant_sites = split_supported_sites(alns, clip_sites, length, p)
     low_sites = low_coverage_regions(cov, median, p)
     return {
         "length": length,
         "median_depth": round(median, 2),
         "n_clip_sites": len(clip_sites),
+        "n_variant_sites": len(variant_sites),
         "n_low_cov_regions": len(low_sites),
-        "n_suspicious_sites": len(clip_sites) + len(low_sites),
+        "n_suspicious_sites": len(bad_clips) + len(low_sites),
     }
 
 
@@ -211,12 +252,13 @@ def evaluate(alns: list[Aln], length: int, junction: int, p: Params) -> Result:
     median = float(np.median(cov_all)) if length else 0.0
 
     clip_sites, clipped_j = clip_pileups(events, cov_all, length, p, exclude=junction)
+    bad_clips, variant_sites = split_supported_sites(alns, clip_sites, length, p)
     low_sites = low_coverage_regions(cov_all, median, p)
 
     n_span = len(spanning)
     span_ratio = n_span / depth_hq if depth_hq else 0.0
     low_mapq_frac = 1 - depth_hq / depth_j if depth_j else 0.0
-    n_susp = len(clip_sites) + len(low_sites)
+    n_susp = len(bad_clips) + len(low_sites)
 
     if depth_j < p.min_depth:
         status, reason = "PENDING", "low_coverage_at_junction"
@@ -241,12 +283,13 @@ def evaluate(alns: list[Aln], length: int, junction: int, p: Params) -> Result:
         "clipped_at_junction": len(clipped_j),
         "low_mapq_frac": round(low_mapq_frac, 3),
         "n_clip_sites": len(clip_sites),
+        "n_variant_sites": len(variant_sites),
         "n_low_cov_regions": len(low_sites),
         "n_suspicious_sites": n_susp,
         "status": status,
         "reason": reason,
     }
-    return Result(metrics=metrics, sites=clip_sites + low_sites)
+    return Result(metrics=metrics, sites=bad_clips + low_sites + variant_sites)
 
 
 def bam_alignments(bam, contig: str) -> list[Aln]:
@@ -321,17 +364,23 @@ def main(argv=None) -> None:
             )
 
     write_tsv(rows, args.out_tsv, COLUMNS)
-    with open(args.out_sites, "w") as fh:
-        for contig, s, e, name in all_sites:
+    suspicious = [x for x in all_sites if not x[3].startswith("variant_site")]
+    with open(args.out_sites, "w") as fh:  # suspicious sites only
+        for contig, s, e, name in suspicious:
             fh.write(f"{contig}\t{s}\t{e}\t{name}\n")
     with open(args.out_igv_bed, "w") as fh:
         for row in rows:
             j = int(row["junction_pos"])
             fh.write(f"{row['contig_id']}\t{max(0, j - 1)}\t{j + 1}\tjunction:{row['status']}\n")
-        for contig, s, e, name in all_sites:
+        for contig, s, e, name in all_sites:  # suspicious and variant sites
             fh.write(f"{contig}\t{s}\t{e}\t{name}\n")
-    write_igv_batch(args.out_igv, args.ref, args.bam, args.out_igv_bed, rows, all_sites)
-    log.info("evaluated %d candidates, %d suspicious sites", len(rows), len(all_sites))
+    write_igv_batch(args.out_igv, args.ref, args.bam, args.out_igv_bed, rows, suspicious)
+    log.info(
+        "evaluated %d candidates, %d suspicious sites, %d variant sites",
+        len(rows),
+        len(suspicious),
+        len(all_sites) - len(suspicious),
+    )
 
 
 if __name__ == "__main__":

@@ -49,13 +49,20 @@ hicanu:
   # stopOnLowCoverage), otherwise low-depth samples abort.
   params: "maxInputCoverage=10000 corOutCoverage=10000 corMhapSensitivity=high corMinCoverage=0 minInputCoverage=0 stopOnLowCoverage=0"
   extra: ""
+  # bogart (contig construction) is given genome size = read bases / bat_coverage (never
+  # below genome_size): with the nominal genome_size it demands more overlaps per read than
+  # a metagenome has and aborts ("Not enough memory to load the minimum number of overlaps").
+  bat_coverage: 50
   # "all" = every core of the run (`ouroassemble run -t`). Locally HiCanu then waits until
   # the other assemblers have finished and runs alone on the whole machine, which suits its
   # long, well-parallelised overlap stage. On a cluster (--profile) it asks for
   # `cluster_threads` instead.
   threads: all
   cluster_threads: 32
-  mem_mb: 128000
+  # "all" = the whole memory limit (`ouroassemble run -m`); without -m, `fallback_mem_mb`.
+  # Canu's maxMemory/batMemory get 95% of it (headroom for Canu's own driver processes).
+  mem_mb: all
+  fallback_mem_mb: 128000
   runtime: 4320
 
 # --- 03/04 circular candidates ---------------------------------------------
@@ -91,6 +98,10 @@ junction:
   min_clip_reads: 3      # ... and >= this many reads -> suspicious site
   cov_window: 1000       # window size for low-coverage scan
   low_cov_frac: 0.1      # window depth < low_cov_frac * median depth -> suspicious
+  # A clip pile-up that >= site_min_spanning uniquely placed reads cross intact (flank bp on
+  # both sides) is a variant site (another strain / mobile-element copy), not a misjoin:
+  # reported, but it does not make the candidate PENDING.
+  site_min_spanning: 3
   igv_reports: false     # also build an igv-reports HTML of every junction
 
 # --- 07 classification ------------------------------------------------------
@@ -147,6 +158,20 @@ derep:
 # dropped when >= max_covered_frac of it is already covered at >= min_identity.
 merge:
   enabled: true
+  # base (default, conservative): validated circles from every assembler, then all contigs
+  #   of ONE base assembler, then only contigs of the other assemblers that are new
+  #   (<= max_novel_covered of their length already covered). Little redundancy;
+  #   partially overlapping contigs are not added.
+  # greedy: rank all contigs (circles, then by length) and drop those >= max_covered_frac
+  #   covered by kept ones. Recovers more sequence (and a little more mapped reads) at the
+  #   cost of more redundancy (overlapping contigs from different assemblers).
+  mode: base
+  # auto: highest % reads mapped; assemblers within base_mapping_margin points of the best
+  # count as tied, and among those the one with the most sequence wins (then more circles).
+  # Or name one: metamdbg / hifiasm_meta / metaflye / hicanu.
+  base_assembler: auto
+  base_mapping_margin: 1.0
+  max_novel_covered: 0.1   # base mode: tolerates short shared ends (rRNA operon, IS element)
   min_contig_len: 1000
   min_identity: 0.99       # lower identity = kept as a distinct strain / variant
   max_covered_frac: 0.9

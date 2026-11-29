@@ -56,6 +56,7 @@ rule eval_junctions:
         "--repeat-low-mapq-frac {params.j[repeat_low_mapq_frac]} "
         "--clip-frac {params.j[clip_frac]} --min-clip-reads {params.j[min_clip_reads]} "
         "--cov-window {params.j[cov_window]} --low-cov-frac {params.j[low_cov_frac]} "
+        "--site-min-spanning {params.j[site_min_spanning]} "
         "--out-tsv {output.tsv} --out-sites {output.sites} "
         "--out-igv {output.igv} --out-igv-bed {output.sites_tsv} > {log} 2>&1"
 

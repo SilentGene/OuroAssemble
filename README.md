@@ -113,7 +113,7 @@ config (`<step>: {mem_mb: ...}`).
 ### CPU and RAM for the assemblers
 
 Assembly is by far the most demanding stage. Suggested resources per assembler, with
-what we measured on lake-sediment HiFi metagenomes of 15–19 Gbp (18 threads each):
+what we measured on sediment HiFi metagenomes of 15–19 Gbp:
 
 | Assembler | CPUs | RAM | Measured (15–19 Gbp) |
 |---|---|---|---|

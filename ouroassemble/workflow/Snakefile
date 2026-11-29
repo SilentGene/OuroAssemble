@@ -104,6 +104,9 @@ wildcard_constraints:
     asm="|".join(["metamdbg", "hifiasm_meta", "metaflye", "hicanu"]),
 
 
+MAX_MEM_MB = int(config["max_memory_gb"] * 1024) if config.get("max_memory_gb") else None
+
+
 def job(section):
     """threads / resources of a config section.
 
@@ -111,14 +114,15 @@ def job(section):
     sets from `-t` when no --profile is used. Under a cluster profile (or plain `snakemake`
     without `local_cores`) there is no such total, so the job asks for `cluster_threads`
     (default 32) instead.
+    `mem_mb: all` means the whole memory limit `max_memory_gb` (`ouroassemble run -m`);
+    without a limit the job asks for `fallback_mem_mb` (default 128000).
     """
     cfg = dict(config[section])
     if cfg.get("threads") == "all":
         cfg["threads"] = int(config.get("local_cores") or cfg.get("cluster_threads", 32))
+    if cfg.get("mem_mb") == "all":
+        cfg["mem_mb"] = MAX_MEM_MB or int(cfg.get("fallback_mem_mb", 128000))
     return cfg
-
-
-MAX_MEM_MB = int(config["max_memory_gb"] * 1024) if config.get("max_memory_gb") else None
 
 
 def cap_mem(mem_mb):

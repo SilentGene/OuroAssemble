@@ -379,6 +379,7 @@ def build_html(
         ("clipped_at_junction", "clipped at J"),
         ("low_mapq_frac", "low-MAPQ frac"),
         ("n_suspicious_sites", "suspicious sites"),
+        ("n_variant_sites", "variant sites"),
         ("status", "status"),
         ("reason", "reason"),
         ("category", "category"),
@@ -390,7 +391,7 @@ def build_html(
         "FAIL", "spanning_reads", "median_depth", "checkm2_completeness",
         "checkm2_contamination", "length_ratio", "genomad_score", "cluster_size", "overlap_len",
         "depth_at_junction", "unique_depth_at_junction", "span_ratio", "clipped_at_junction",
-        "low_mapq_frac", "n_suspicious_sites",
+        "low_mapq_frac", "n_suspicious_sites", "n_variant_sites",
     }  # fmt: skip
     fasta_list = "".join(
         f"<li><code>final/{esc(k)}</code> — {v} sequences</li>"

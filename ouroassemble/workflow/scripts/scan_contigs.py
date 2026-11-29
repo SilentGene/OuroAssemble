@@ -18,6 +18,7 @@ COLUMNS = [
     "length",
     "median_depth",
     "n_clip_sites",
+    "n_variant_sites",
     "n_low_cov_regions",
     "n_suspicious_sites",
 ]
@@ -29,7 +30,8 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--bam", required=True)
     for name in ("min_clip", "clip_window", "clip_frac", "min_clip_reads", "cov_window",
-                 "low_cov_frac", "min_depth"):  # fmt: skip
+                 "low_cov_frac", "min_depth", "min_mapq", "flank",
+                 "site_min_spanning"):  # fmt: skip
         default = getattr(Params(), name)
         ap.add_argument("--" + name.replace("_", "-"), type=type(default), default=default)
     ap.add_argument("--out", required=True)

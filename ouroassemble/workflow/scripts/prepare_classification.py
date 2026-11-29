@@ -32,6 +32,7 @@ JUNCTION_COLS = [
     "clipped_at_junction",
     "low_mapq_frac",
     "n_clip_sites",
+    "n_variant_sites",
     "n_low_cov_regions",
     "n_suspicious_sites",
     "status",
