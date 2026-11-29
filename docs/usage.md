@@ -197,16 +197,17 @@ closest to the cluster median → `assembler_priority`.
      then drops kept linear contigs that are that much covered by the other kept ones
      (e.g. a short contig spanned by two longer ones). Circles are never dropped by the
      clean-up. This keeps the non-overlapping sequence of partly overlapping contigs,
-     at the cost of keeping both overlapping contigs (more redundancy). On the Abisko
-     test samples it kept ~20–25 % more contigs than `base`.
+     at the cost of keeping both overlapping contigs (more redundancy). On the four
+     test samples it kept 17–22 % more contigs than `base`.
    `selection.tsv` records `kept_as` (circle / base / new, or contig in greedy mode),
    `covered_frac` and `redundant_with` for every pooled contig.
 4. Reads are mapped to the merged assembly; `% reads mapped` is reported for it and
    for every single assembly (from the validation alignments).
 
 Contigs are selected, never cut, joined or polished: a region present only as part of a
-larger contig that was dropped is not rescued, and partially overlapping contigs
-(< `max_covered_frac`) are both kept. Disable the stage with `merge: {enabled: false}`.
+larger contig that was dropped is not rescued. Partially overlapping contigs are both
+kept in `greedy` mode and not added in `base` mode. Disable the stage with
+`merge: {enabled: false}`.
 
 ## 4. Configuration reference
 

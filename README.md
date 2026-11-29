@@ -6,14 +6,14 @@
 
 **OuroAssemble** assembles a **PacBio HiFi metagenome** with four metagenome assemblers
 (metaMDBG, hifiasm-meta, metaFlye and HiCanu) and combines their results into one
-**non-redundant merged assembly** that keeps the best-supported contigs from every
-assembler.
+**low-redundancy merged assembly**.
 
 Along the way it recovers and validates **circular genomes** (complete chromosomes,
 plasmids and viruses): it collects every contig an assembler marks as circular, checks
 each circular junction with the HiFi reads, classifies the survivors and dereplicates
 genomes found by more than one assembler. These validated circles are placed first in
-the merged assembly, and the best linear contigs from any assembler fill in the rest.
+the merged assembly; the contigs of the best single assembly come next, and the other
+assemblers only add sequence that is entirely new.
 
 ```mermaid
 flowchart 
@@ -38,7 +38,7 @@ flowchart
     size -- "yes" --> large["CheckM2 + GTDB-Tk"]
     size -- "no" --> small["geNomad"]
     large & small --> derep["Dereplicate<br/>(skani / minimap2)"]
-    derep --> merge["Merge assemblies<br/>(circles + best linear contigs,<br/>containment filter)"]
+    derep --> merge["Merge assemblies<br/>(circles + base assembly<br/>+ new contigs of the others)"]
     asms -. "all contigs" .-> merge
     merge --> report[/"Report + final FASTAs<br/>+ merged assembly"/]
 ```
@@ -172,20 +172,38 @@ intermediate files.
 5. Reads are mapped (`minimap2 -ax map-hifi`) to the rotated candidates *together
    with all other contigs of the same assembly*. A junction **PASSes** when several
    uniquely placed reads cross it with anchors on both sides and the rest of the
-   contig shows no clip pile-ups or coverage gaps; otherwise it is **PENDING**
-   (low coverage, repeat, other suspicious sites) or **FAIL**.
+   contig shows no unexplained clip pile-ups or coverage gaps; otherwise it is
+   **PENDING** (low coverage, repeat, other suspicious sites) or **FAIL**. A clip
+   pile-up that enough reads span cleanly is a strain variant, not a misassembly: it is
+   reported (`n_variant_sites`) but does not make the circle PENDING.
 6. Large validated circles (≥ 500 kb) are assessed one FASTA per contig with
    **CheckM2** and **GTDB-Tk**; smaller ones are screened with **geNomad**.
 7. Circles shared between assemblers (≥ 99 % ANI, ≥ 90 % aligned fraction both ways;
    skani or minimap2) are collapsed to one representative.
-8. **Merged assembly.** Contigs from all assemblers are pooled and ranked: validated
-   circles, then PENDING circles, then linear contigs (fewer clip pile-ups / coverage
-   gaps in the HiFi re-mapping → longer → assembler priority). Walking down that ranking,
-   a contig is dropped when ≥ 90 % of it is already covered at ≥ 99 % identity by kept
-   contigs (minimap2 all-vs-all). Contigs are never cut or joined, so no new chimeras
-   are introduced; strain variants < 99 % identity are kept. The report compares the
-   merged assembly with each assembler (contigs, N50, validated circles, % reads mapped)
-   and shows how much each assembler contributed.
+8. **Merged assembly.** Contigs from all assemblers are pooled and compared all-vs-all
+   (minimap2; cover = alignment blocks ≥ 500 bp at ≥ 99 % identity). By default
+   (`merge.mode: base`) the merged assembly is built in three steps:
+   1. the dereplicated circles (PASS, then PENDING) from every assembler;
+   2. every linear contig of one **base assembler**, unless ≥ 90 % of it lies inside a
+      kept circle. With `base_assembler: auto` this is the assembly to which the most
+      reads map; when assemblers are within 1 percentage point of each other, the one
+      with the most sequence wins (then the one with more circles);
+   3. contigs of the other assemblers only if ≤ 10 % of them is covered by what is kept
+      so far, i.e. sequence the base assembly does not have at all.
+
+   Contigs that only partly overlap the kept ones are not added, so redundancy stays
+   low. `merge.mode: greedy` instead walks down a single ranking (circles, then longer
+   contigs first) and drops a contig only when ≥ 90 % of it is already covered, then
+   removes kept contigs covered that much by the others. It recovers a little more
+   sequence at the cost of more overlapping contigs. On four sediment samples,
+   `base` kept 15–18 % fewer contigs and ~20 % less sequence than `greedy`, for 0.5–0.7
+   percentage points fewer reads mapped (still 3–6 points more than the best single
+   assembler).
+
+   Contigs are never cut or joined, so no new chimeras are introduced; strain variants
+   < 99 % identity are kept. The report compares the merged assembly with each
+   assembler (contigs, N50, validated circles, % reads mapped) and shows how much each
+   assembler contributed.
 
 ## License
 
