@@ -100,7 +100,9 @@ junction:
   low_cov_frac: 0.1      # window depth < low_cov_frac * median depth -> suspicious
   # A clip pile-up that >= site_min_spanning uniquely placed reads cross intact (flank bp on
   # both sides) is a variant site (another strain / mobile-element copy), not a misjoin:
-  # reported, but it does not make the candidate PENDING.
+  # reported, but it does not make the candidate PENDING. Reads that cross it but are
+  # clipped at another pile-up that no read crosses together with it (both ends of a
+  # collapsed repeat) do not count as support.
   site_min_spanning: 3
   igv_reports: false     # also build an igv-reports HTML of every junction
 
@@ -149,6 +151,10 @@ derep:
   min_ani: 99            # %
   min_af: 90             # % aligned fraction, required in both directions
   small_len: 20000       # sequences shorter than this are compared with minimap2 (mappy)
+  # Representative choice: a member whose CheckM2 completeness is more than this many
+  # percentage points below the cluster's most complete member is ranked last, even if its
+  # junction PASSes (e.g. a circle that skipped part of the genome). Negative = off.
+  max_compl_gap: 5
   threads: 8
 
 # --- 09 merged assembly ----------------------------------------------------

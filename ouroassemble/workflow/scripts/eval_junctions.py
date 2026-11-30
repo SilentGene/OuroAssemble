@@ -15,7 +15,12 @@ For each candidate the old end->start seam sits at ``junction_pos`` (J). We coun
                      sequence there is read-supported and the clipped reads come from another
                      variant (strain structural variant, mobile element copy, ...): it is a
                      *variant site*, reported but not held against the contig. Otherwise it
-                     is a suspicious site (possible misjoin).
+                     is a suspicious site (possible misjoin). Reads that cross one pile-up
+                     but are clipped at another one, which no reads cross together with the
+                     first, do not count as support: that is the signature of a collapsed
+                     repeat, where the assembly jumps from one repeat copy to another and
+                     skips the sequence in between (each end of the repeat is "crossed" only
+                     by reads clipped at the other end).
 * suspicious sites – unsupported clip pile-ups plus low-coverage windows
                      (< low_cov_frac x median depth)
 
@@ -135,9 +140,13 @@ def cluster_positions(events: list[tuple[int, str]], window: int) -> list[tuple[
 
 
 def clip_pileups(events, cov_all, length: int, p: Params, exclude: int | None = None):
-    """Clip pile-up sites; clips within 2 x clip_window of ``exclude`` are returned separately."""
+    """Clip pile-up sites; clips within 2 x clip_window of ``exclude`` are returned separately.
+
+    Returns (sites, near, site_reads): ``site_reads[i]`` holds the names of the reads
+    clipped at ``sites[i]``.
+    """
     near: set[str] = set()
-    sites = []
+    sites, site_reads = [], []
     for start, end, reads in cluster_positions(events, p.clip_window):
         centre = (start + end) // 2
         if exclude is not None and abs(centre - exclude) <= 2 * p.clip_window:
@@ -146,34 +155,67 @@ def clip_pileups(events, cov_all, length: int, p: Params, exclude: int | None = 
         local = max(1, int(cov_all[min(centre, length - 1)]))
         if len(reads) >= p.min_clip_reads and len(reads) >= p.clip_frac * local:
             sites.append((start, end + 1, f"clip_pileup:{len(reads)}"))
-    return sites, near
+            site_reads.append(reads)
+    return sites, near, site_reads
 
 
-def split_supported_sites(alns: list[Aln], sites, length: int, p: Params):
+def split_supported_sites(alns: list[Aln], sites, length: int, p: Params, site_reads=None):
     """Split clip pile-ups into (suspicious, variant) by read support across each site.
 
     A site is a variant site when >= site_min_spanning reads with MAPQ >= min_mapq cover
     [start - flank, end + flank] (flank shortened near contig ends) in one alignment
     without an indel >= min_clip within clip_window of the site.
+
+    Collapsed repeats (``site_reads``: names of the reads clipped at each site): when
+    >= min_clip_reads of the reads crossing site i are clipped at another pile-up j, and
+    fewer than site_min_spanning reads cross i and j together intact, the assembled path
+    between i and j is not seen in any read (the assembly jumped from one repeat copy to
+    another). Those linked reads do not count as support for i; if too few are left the
+    site is suspicious (``clip_pileup:<n>:linked=<k>``).
     """
     if not sites:
         return [], []
     starts = np.fromiter((a.ref_start for a in alns), dtype=np.int64, count=len(alns))
     ends = np.fromiter((a.ref_end for a in alns), dtype=np.int64, count=len(alns))
     hq = np.fromiter((a.mapq >= p.min_mapq for a in alns), dtype=bool, count=len(alns))
-    suspicious, variants = [], []
-    for start, end, name in sites:
+
+    def crossing(start: int, end: int) -> set[str]:
         f = max(0, min(p.flank, start, length - end - 1))
         idx = np.nonzero(hq & (starts <= start - f) & (ends >= end + f))[0]
         lo, hi = start - p.clip_window, end + p.clip_window
-        names = {
+        return {
             alns[i].name
             for i in idx
             if not any(lo <= x <= hi for x in large_indels(alns[i], p.min_clip))
         }
-        if len(names) >= p.site_min_spanning:
-            n_clip = name.split(":", 1)[1]
-            variants.append((start, end, f"variant_site:{n_clip}:span={len(names)}"))
+
+    site_reads = site_reads or [set() for _ in sites]
+    clipped_at: dict[str, list[int]] = {}
+    for j, reads in enumerate(site_reads):
+        for r in reads:
+            clipped_at.setdefault(r, []).append(j)
+
+    suspicious, variants = [], []
+    for k, (start, end, name) in enumerate(sites):
+        names = crossing(start, end)
+        by_partner: dict[int, set[str]] = {}
+        for r in names:
+            for j in clipped_at.get(r, ()):
+                if j != k:
+                    by_partner.setdefault(j, set()).add(r)
+        linked: set[str] = set()
+        for j, reads in by_partner.items():
+            if len(reads) < p.min_clip_reads:
+                continue
+            s2, e2, _ = sites[j]
+            if len(crossing(min(start, s2), max(end, e2))) < p.site_min_spanning:
+                linked |= reads
+        support = names - linked
+        n_clip = name.split(":", 1)[1]
+        if len(support) >= p.site_min_spanning:
+            variants.append((start, end, f"variant_site:{n_clip}:span={len(support)}"))
+        elif linked:
+            suspicious.append((start, end, f"{name}:linked={len(linked)}"))
         else:
             suspicious.append((start, end, name))
     return suspicious, variants
@@ -209,8 +251,8 @@ def scan(alns: list[Aln], length: int, p: Params) -> dict:
         events.extend((pos, a.name) for pos in clip_events(a, length, p.min_clip))
     cov = np.cumsum(cov)[:length]
     median = float(np.median(cov)) if length else 0.0
-    clip_sites, _ = clip_pileups(events, cov, length, p)
-    bad_clips, variant_sites = split_supported_sites(alns, clip_sites, length, p)
+    clip_sites, _, site_reads = clip_pileups(events, cov, length, p)
+    bad_clips, variant_sites = split_supported_sites(alns, clip_sites, length, p, site_reads)
     low_sites = low_coverage_regions(cov, median, p)
     return {
         "length": length,
@@ -251,8 +293,8 @@ def evaluate(alns: list[Aln], length: int, junction: int, p: Params) -> Result:
     depth_hq = int(cov_hq[j])
     median = float(np.median(cov_all)) if length else 0.0
 
-    clip_sites, clipped_j = clip_pileups(events, cov_all, length, p, exclude=junction)
-    bad_clips, variant_sites = split_supported_sites(alns, clip_sites, length, p)
+    clip_sites, clipped_j, site_reads = clip_pileups(events, cov_all, length, p, exclude=junction)
+    bad_clips, variant_sites = split_supported_sites(alns, clip_sites, length, p, site_reads)
     low_sites = low_coverage_regions(cov_all, median, p)
 
     n_span = len(spanning)

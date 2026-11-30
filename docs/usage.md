@@ -121,7 +121,7 @@ belong elsewhere receive low MAPQ instead of being forced onto the candidate.
 | `clipped_at_junction` | reads clipped (≥ `min_clip`) within ± 2×`clip_window` of J |
 | `low_mapq_frac` | 1 − unique depth / depth at J (high → repeat) |
 | `n_clip_sites` | other positions where ≥ `min_clip_reads` and ≥ `clip_frac` × depth reads are clipped (or broken by an indel ≥ `min_clip`) |
-| `n_variant_sites` | clip sites that ≥ `site_min_spanning` reads with MAPQ ≥ `min_mapq` cross intact (± `flank`, no large indel at the site) |
+| `n_variant_sites` | clip sites that ≥ `site_min_spanning` reads with MAPQ ≥ `min_mapq` cross intact (± `flank`, no large indel at the site), not counting reads linked to a collapsed repeat (see below) |
 | `n_low_cov_regions` | windows (`cov_window`) below `low_cov_frac` × median depth |
 | `n_suspicious_sites` | clip sites that are not variant sites, plus low-coverage windows |
 | `status`, `reason` | see below |
@@ -139,6 +139,15 @@ site, the contig sequence there is directly supported, so the site is reported a
 *variant site* (`variant_site:<clipped>:span=<spanning>` in `igv_sites.bed`) and does not
 make the candidate PENDING. Only sites that no read crosses (possible misjoins) count as
 suspicious; `suspicious_sites.bed` and the IGV snapshots list only those.
+
+One exception is a *collapsed repeat*: the assembly jumps from one copy of a repeat to
+another and skips the sequence in between (seen on a metaMDBG circle that lost 187 kb,
+including the ribosomal protein operon, yet had a perfectly spanned junction). Each end of
+the repeat is then crossed by reads that are clipped at the other end, while no read crosses
+the whole repeat. So when ≥ `min_clip_reads` of the reads crossing a pile-up are clipped at
+a second pile-up, and fewer than `site_min_spanning` reads cross both together, those linked
+reads are not counted as support; if too few remain, the site is suspicious
+(`clip_pileup:<clipped>:linked=<n>`).
 
 Manual inspection: `igv -b 05_validation/<assembler>/igv_batch.txt` loads the reference,
 alignments and sites and saves a snapshot of every junction and suspicious site. Set
@@ -161,9 +170,11 @@ Candidates with status PASS (and PENDING if `classify.classify_pending`) are *se
 Selected sequences ≥ `derep.small_len` are compared with `skani triangle`; pairs
 involving shorter sequences with minimap2 against the doubled (circular) target. Links
 need ANI ≥ `min_ani` and aligned fraction ≥ `min_af` in both directions; clusters are
-single-linkage. The representative is chosen by: junction status → CheckM2
-(completeness − 5 × contamination) → spanning reads → fewer suspicious sites → length
-closest to the cluster median → `assembler_priority`.
+single-linkage. The representative is chosen by: not markedly incomplete (CheckM2
+completeness within `max_compl_gap` points of the cluster's most complete member) →
+junction status → CheckM2 (completeness − 5 × contamination) → spanning reads → fewer
+suspicious sites → length closest to the cluster median → `assembler_priority`. The first
+key keeps a PASS circle that lost part of the genome from beating a complete PENDING one.
 
 ### 3.6 Merged assembly
 

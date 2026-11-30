@@ -114,6 +114,7 @@ properties:
       min_ani: {type: number, minimum: 0, maximum: 100}
       min_af: {type: number, minimum: 0, maximum: 100}
       small_len: {type: integer, minimum: 0}
+      max_compl_gap: {type: number}
       threads: {type: integer, minimum: 1}
   merge:
     allOf:

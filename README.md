@@ -175,11 +175,14 @@ intermediate files.
    contig shows no unexplained clip pile-ups or coverage gaps; otherwise it is
    **PENDING** (low coverage, repeat, other suspicious sites) or **FAIL**. A clip
    pile-up that enough reads span cleanly is a strain variant, not a misassembly: it is
-   reported (`n_variant_sites`) but does not make the circle PENDING.
+   reported (`n_variant_sites`) but does not make the circle PENDING. Reads that cross one
+   end of a repeat but are clipped at its other end do not count, so a circle that skipped
+   sequence between two repeat copies is caught.
 6. Large validated circles (≥ 500 kb) are assessed one FASTA per contig with
    **CheckM2** and **GTDB-Tk**; smaller ones are screened with **geNomad**.
 7. Circles shared between assemblers (≥ 99 % ANI, ≥ 90 % aligned fraction both ways;
-   skani or minimap2) are collapsed to one representative.
+   skani or minimap2) are collapsed to one representative (a circle more than 5 points
+   less complete than the best member never wins on junction status alone).
 8. **Merged assembly.** Contigs from all assemblers are pooled and compared all-vs-all
    (minimap2; cover = alignment blocks ≥ 500 bp at ≥ 99 % identity). By default
    (`merge.mode: base`) the merged assembly is built in three steps:

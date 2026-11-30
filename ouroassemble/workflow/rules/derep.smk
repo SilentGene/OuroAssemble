@@ -48,4 +48,5 @@ rule dereplicate:
         "--fasta {input.fasta} --skani {input.skani} "
         "--min-ani {params.d[min_ani]} --min-af {params.d[min_af]} "
         "--small-len {params.d[small_len]} --priority {params.priority} "
+        "--max-compl-gap {params.d[max_compl_gap]} "
         "--out {output} > {log} 2>&1"

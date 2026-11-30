@@ -8,12 +8,15 @@ compared here with minimap2 (mappy, asm5) against the doubled target sequence so
 that differing rotations do not matter.
 
 Representative ranking (best first)
-  1. junction status            PASS > PENDING
-  2. CheckM2 quality            completeness - 5 x contamination
-  3. spanning reads at junction
-  4. fewer suspicious sites
-  5. length closest to the cluster median
-  6. assembler priority (--priority)
+  1. not markedly incomplete    CheckM2 completeness within --max-compl-gap of the most
+                                complete member (a clean junction does not make up for
+                                a circle that lost part of the genome)
+  2. junction status            PASS > PENDING
+  3. CheckM2 quality            completeness - 5 x contamination
+  4. spanning reads at junction
+  5. fewer suspicious sites
+  6. length closest to the cluster median
+  7. assembler priority (--priority)
 """
 
 from __future__ import annotations
@@ -126,11 +129,25 @@ def small_edges(seqs: dict[str, str], small_len: int, min_ani: float, min_af: fl
     return edges
 
 
-def rank_key(row: dict, median_len: float, priority: list[str]):
-    comp = to_float(row.get("checkm2_completeness"), 0.0)
+def rank_key(
+    row: dict,
+    median_len: float,
+    priority: list[str],
+    best_comp: float | None = None,
+    max_compl_gap: float | None = None,
+):
+    comp_raw = to_float(row.get("checkm2_completeness"))
+    comp = comp_raw if comp_raw is not None else 0.0
     cont = to_float(row.get("checkm2_contamination"), 0.0)
     asm = row.get("assembler", "")
+    incomplete = (
+        max_compl_gap is not None
+        and best_comp is not None
+        and comp_raw is not None
+        and comp_raw < best_comp - max_compl_gap
+    )
     return (
+        int(incomplete),
         STATUS_RANK.get(row.get("status"), 9),
         -(comp - 5 * cont),
         -int(to_float(row.get("spanning_reads"), 0)),
@@ -141,7 +158,9 @@ def rank_key(row: dict, median_len: float, priority: list[str]):
     )
 
 
-def cluster(rows: list[dict], edges, priority: list[str]) -> list[dict]:
+def cluster(
+    rows: list[dict], edges, priority: list[str], max_compl_gap: float | None = 5.0
+) -> list[dict]:
     by_id = {r["contig_id"]: r for r in rows}
     uf = UnionFind(by_id)
     for a, b in edges:
@@ -150,7 +169,11 @@ def cluster(rows: list[dict], edges, priority: list[str]) -> list[dict]:
     clusters = []
     for members in uf.groups():
         median_len = statistics.median(int(by_id[m]["length"]) for m in members)
-        members.sort(key=lambda m: rank_key(by_id[m], median_len, priority))
+        comps = [to_float(by_id[m].get("checkm2_completeness")) for m in members]
+        best_comp = max((c for c in comps if c is not None), default=None)
+        members.sort(
+            key=lambda m: rank_key(by_id[m], median_len, priority, best_comp, max_compl_gap)
+        )
         clusters.append(members)
     clusters.sort(key=lambda ms: (-int(by_id[ms[0]]["length"]), ms[0]))
     out = []
@@ -178,6 +201,13 @@ def main(argv=None) -> None:
     ap.add_argument("--min-af", type=float, default=90)
     ap.add_argument("--small-len", type=int, default=20000)
     ap.add_argument("--priority", nargs="*", default=[])
+    ap.add_argument(
+        "--max-compl-gap",
+        type=float,
+        default=5.0,
+        help="members whose CheckM2 completeness is more than this below the cluster's "
+        "best are ranked last, whatever their junction status (negative: off)",
+    )
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     log = setup_logging()
@@ -186,7 +216,8 @@ def main(argv=None) -> None:
     seqs = {name: seq for name, _d, seq in read_fasta(args.fasta)}
     edges = skani_edges(args.skani, args.min_ani, args.min_af)
     edges += small_edges(seqs, args.small_len, args.min_ani, args.min_af)
-    out = cluster(rows, edges, args.priority)
+    gap = args.max_compl_gap if args.max_compl_gap >= 0 else None
+    out = cluster(rows, edges, args.priority, gap)
     write_tsv(out, args.out, COLUMNS)
     n_clusters = len({r["cluster_id"] for r in out})
     log.info("%d genomes -> %d clusters (%d links)", len(rows), n_clusters, len(edges))
